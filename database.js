@@ -12,9 +12,13 @@ const fs = require('fs');
 const dbPath = process.env.DB_PATH ||
   path.join(__dirname, 'database.sqlite');
 
-fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+const resolvedDbPath = path.resolve(dbPath);
 
-const db = new Database(dbPath);
+fs.mkdirSync(path.dirname(resolvedDbPath), {
+  recursive: true
+});
+
+const db = new Database(resolvedDbPath);
 
 db.pragma('journal_mode = WAL');
 db.pragma('foreign_keys = ON');
@@ -297,7 +301,6 @@ const migrations = {
   }
 };
 
-// Migratsiyalarni tranzaksiya orqali bajarish
 const migrate = db.transaction(() => {
   for (const [table, columns] of Object.entries(migrations)) {
     for (const [column, definition] of Object.entries(columns)) {
@@ -350,7 +353,6 @@ ON payments(order_no);
 
 const syncLegacyData = db.transaction(() => {
 
-  // Order status
   db.exec(`
     UPDATE orders
     SET status = CASE
@@ -368,7 +370,6 @@ const syncLegacyData = db.transaction(() => {
     SET order_status = COALESCE(NULLIF(order_status, ''), status, 'new');
   `);
 
-  // User tier expiration
   db.exec(`
     UPDATE users
     SET tier_expires_at = CASE
@@ -385,7 +386,6 @@ const syncLegacyData = db.transaction(() => {
     END;
   `);
 
-  // Order prices
   db.exec(`
     UPDATE orders
     SET agreed_price = CASE
@@ -408,26 +408,16 @@ syncLegacyData();
 
 const stmts = {
 
-  // USERS
-
   getUser: db.prepare(`
     SELECT * FROM users WHERE user_id = ?
   `),
 
   upsertUser: db.prepare(`
     INSERT INTO users (
-      user_id,
-      username,
-      first_name,
-      created_at,
-      last_seen
+      user_id, username, first_name, created_at, last_seen
     )
     VALUES (
-      @id,
-      @username,
-      @first_name,
-      @created_at,
-      @created_at
+      @id, @username, @first_name, @created_at, @created_at
     )
     ON CONFLICT(user_id) DO UPDATE SET
       username = excluded.username,
@@ -437,74 +427,35 @@ const stmts = {
 
   setTier: db.prepare(`
     UPDATE users
-    SET
-      tier = ?,
-      tier_until = ?,
-      tier_expires_at = ?
+    SET tier = ?, tier_until = ?, tier_expires_at = ?
     WHERE user_id = ?
   `),
 
   getAllUsers: db.prepare(`
-    SELECT *
-    FROM users
-    ORDER BY created_at DESC
+    SELECT * FROM users ORDER BY created_at DESC
   `),
-
-  // ORDERS
 
   createOrder: db.prepare(`
     INSERT INTO orders (
-      user_id,
-      customer_name,
-      username,
-      type,
-      details,
-      budget,
-      contact,
-      created_at,
-      updated_at
+      user_id, customer_name, username, type, details,
+      budget, contact, created_at, updated_at
     )
     VALUES (
-      @user_id,
-      @customer_name,
-      @username,
-      @type,
-      @details,
-      @budget,
-      @contact,
-      @created_at,
-      @updated_at
+      @user_id, @customer_name, @username, @type, @details,
+      @budget, @contact, @created_at, @updated_at
     )
   `),
 
   createOrderWithService: db.prepare(`
     INSERT INTO orders (
-      user_id,
-      customer_name,
-      username,
-      type,
-      details,
-      budget,
-      contact,
-      created_at,
-      updated_at,
-      service_key,
-      service_name,
-      base_price
+      user_id, customer_name, username, type, details,
+      budget, contact, created_at, updated_at,
+      service_key, service_name, base_price
     )
     VALUES (
-      @user_id,
-      @customer_name,
-      @username,
-      @type,
-      @details,
-      @budget,
-      @contact,
-      @created_at,
-      @updated_at,
-      @service_key,
-      @service_name,
-      @base_price
+      @user_id, @customer_name, @username, @type, @details,
+      @budget, @contact, @created_at, @updated_at,
+      @service_key, @service_name, @base_price
     )
   `),
 
@@ -512,24 +463,19 @@ const stmts = {
     SELECT *,
       order_no AS id,
       CASE
-        WHEN COALESCE(agreed_price, 0) > 0
-          THEN agreed_price
-        WHEN COALESCE(price, 0) > 0
-          THEN price
+        WHEN COALESCE(agreed_price, 0) > 0 THEN agreed_price
+        WHEN COALESCE(price, 0) > 0 THEN price
         ELSE COALESCE(quoted_price, 0)
       END AS effective_price
-    FROM orders
-    WHERE order_no = ?
+    FROM orders WHERE order_no = ?
   `),
 
   getUserOrders: db.prepare(`
     SELECT *,
       order_no AS id,
       CASE
-        WHEN COALESCE(agreed_price, 0) > 0
-          THEN agreed_price
-        WHEN COALESCE(price, 0) > 0
-          THEN price
+        WHEN COALESCE(agreed_price, 0) > 0 THEN agreed_price
+        WHEN COALESCE(price, 0) > 0 THEN price
         ELSE COALESCE(quoted_price, 0)
       END AS effective_price
     FROM orders
@@ -541,73 +487,49 @@ const stmts = {
     SELECT *,
       order_no AS id,
       CASE
-        WHEN COALESCE(agreed_price, 0) > 0
-          THEN agreed_price
-        WHEN COALESCE(price, 0) > 0
-          THEN price
+        WHEN COALESCE(agreed_price, 0) > 0 THEN agreed_price
+        WHEN COALESCE(price, 0) > 0 THEN price
         ELSE COALESCE(quoted_price, 0)
       END AS effective_price
-    FROM orders
-    ORDER BY order_no DESC
+    FROM orders ORDER BY order_no DESC
   `),
 
   setOrderPrice: db.prepare(`
     UPDATE orders
-    SET
-      price = ?,
-      quoted_price = ?,
-      price_status = 'sent',
-      quote_status = 'sent',
-      updated_at = ?
+    SET price = ?, quoted_price = ?,
+        price_status = 'sent', quote_status = 'sent',
+        updated_at = ?
     WHERE order_no = ?
   `),
 
   setAgreedPrice: db.prepare(`
     UPDATE orders
-    SET
-      price = ?,
-      quoted_price = ?,
-      agreed_price = ?,
-      price_status = 'agreed',
-      quote_status = 'agreed',
-      updated_at = ?
+    SET price = ?, quoted_price = ?, agreed_price = ?,
+        price_status = 'agreed', quote_status = 'agreed',
+        updated_at = ?
     WHERE order_no = ?
   `),
 
   setOrderStatus: db.prepare(`
     UPDATE orders
-    SET
-      status = ?,
-      order_status = ?,
-      updated_at = ?
+    SET status = ?, order_status = ?, updated_at = ?
     WHERE order_no = ?
   `),
 
   setOrderPaymentStatus: db.prepare(`
     UPDATE orders
-    SET
-      payment_status = ?,
-      updated_at = ?
+    SET payment_status = ?, updated_at = ?
     WHERE order_no = ?
   `),
 
   updateOrderNote: db.prepare(`
     UPDATE orders
-    SET
-      admin_note = ?,
-      updated_at = ?
+    SET admin_note = ?, updated_at = ?
     WHERE order_no = ?
   `),
 
-  // SESSIONS
-
   setSession: db.prepare(`
-    INSERT INTO sessions (
-      user_id,
-      state,
-      payload,
-      updated_at
-    )
+    INSERT INTO sessions (user_id, state, payload, updated_at)
     VALUES (?, ?, ?, ?)
     ON CONFLICT(user_id) DO UPDATE SET
       state = excluded.state,
@@ -616,192 +538,104 @@ const stmts = {
   `),
 
   getSession: db.prepare(`
-    SELECT *
-    FROM sessions
-    WHERE user_id = ?
+    SELECT * FROM sessions WHERE user_id = ?
   `),
 
   deleteSession: db.prepare(`
-    DELETE FROM sessions
-    WHERE user_id = ?
+    DELETE FROM sessions WHERE user_id = ?
   `),
 
-  // AI USAGE
-
   getAIUsage: db.prepare(`
-    SELECT COUNT(*) AS count
-    FROM ai_usage
-    WHERE user_id = ?
-      AND created_at >= ?
-      AND created_at < ?
+    SELECT COUNT(*) AS count FROM ai_usage
+    WHERE user_id = ? AND created_at >= ? AND created_at < ?
   `),
 
   getAIUsageSince: db.prepare(`
-    SELECT COUNT(*) AS count
-    FROM ai_usage
-    WHERE user_id = ?
-      AND created_at >= ?
+    SELECT COUNT(*) AS count FROM ai_usage
+    WHERE user_id = ? AND created_at >= ?
   `),
 
   incrementAIUsage: db.prepare(`
-    INSERT INTO ai_usage (
-      user_id,
-      provider,
-      model,
-      tier,
-      created_at
-    )
+    INSERT INTO ai_usage (user_id, provider, model, tier, created_at)
     VALUES (?, ?, ?, ?, ?)
   `),
 
-  // PAYMENTS
-
   createPayment: db.prepare(`
-    INSERT INTO payments (
-      user_id,
-      tier,
-      amount,
-      purpose,
-      status,
-      created_at
-    )
+    INSERT INTO payments (user_id, tier, amount, purpose, status, created_at)
     VALUES (?, ?, ?, 'subscription', 'pending', ?)
   `),
 
   createOrderPayment: db.prepare(`
-    INSERT INTO payments (
-      user_id,
-      tier,
-      amount,
-      purpose,
-      status,
-      created_at,
-      order_no
-    )
+    INSERT INTO payments (user_id, tier, amount, purpose, status, created_at, order_no)
     VALUES (?, ?, ?, 'order', 'pending', ?, ?)
   `),
 
   getPayment: db.prepare(`
-    SELECT *
-    FROM payments
-    WHERE id = ?
+    SELECT * FROM payments WHERE id = ?
   `),
 
   getUserPayments: db.prepare(`
-    SELECT *
-    FROM payments
-    WHERE user_id = ?
-    ORDER BY id DESC
+    SELECT * FROM payments WHERE user_id = ? ORDER BY id DESC
   `),
 
   getPendingPayments: db.prepare(`
-    SELECT *
-    FROM payments
-    WHERE status = 'pending'
-    ORDER BY id DESC
+    SELECT * FROM payments WHERE status = 'pending' ORDER BY id DESC
   `),
 
   setPaymentReceipt: db.prepare(`
-    UPDATE payments
-    SET
-      receipt_file_id = ?,
-      file_id = ?
-    WHERE id = ?
+    UPDATE payments SET receipt_file_id = ?, file_id = ? WHERE id = ?
   `),
 
   setPaymentAmount: db.prepare(`
-    UPDATE payments
-    SET amount = ?
-    WHERE id = ?
+    UPDATE payments SET amount = ? WHERE id = ?
   `),
 
   approvePayment: db.prepare(`
     UPDATE payments
-    SET
-      status = 'approved',
-      approved_at = ?,
-      reviewed_at = ?
-    WHERE id = ?
-      AND status = 'pending'
+    SET status = 'approved', approved_at = ?, reviewed_at = ?
+    WHERE id = ? AND status = 'pending'
   `),
 
   rejectPayment: db.prepare(`
     UPDATE payments
-    SET
-      status = 'rejected',
-      reviewed_at = ?
-    WHERE id = ?
-      AND status = 'pending'
+    SET status = 'rejected', reviewed_at = ?
+    WHERE id = ? AND status = 'pending'
   `),
 
-  // REFERRALS
-
   createReferral: db.prepare(`
-    INSERT OR IGNORE INTO referrals (
-      referrer_id,
-      referred_id,
-      created_at
-    )
+    INSERT OR IGNORE INTO referrals (referrer_id, referred_id, created_at)
     VALUES (?, ?, ?)
   `),
 
   getReferral: db.prepare(`
-    SELECT *
-    FROM referrals
-    WHERE referred_id = ?
+    SELECT * FROM referrals WHERE referred_id = ?
   `),
 
   getReferralCount: db.prepare(`
-    SELECT COUNT(*) AS count
-    FROM referrals
-    WHERE referrer_id = ?
+    SELECT COUNT(*) AS count FROM referrals WHERE referrer_id = ?
   `),
-
-  // PRICE HISTORY
 
   addPriceHistory: db.prepare(`
     INSERT INTO order_price_history (
-      order_no,
-      user_id,
-      price,
-      status,
-      admin_id,
-      ai_estimate,
-      reason,
-      created_at
+      order_no, user_id, price, status, admin_id,
+      ai_estimate, reason, created_at
     )
     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
   `),
 
   getPriceHistory: db.prepare(`
-    SELECT *
-    FROM order_price_history
-    WHERE order_no = ?
-    ORDER BY id DESC
+    SELECT * FROM order_price_history
+    WHERE order_no = ? ORDER BY id DESC
   `),
-
-  // SERVICE PRICES
 
   addServicePrice: db.prepare(`
     INSERT INTO service_prices (
-      service_key,
-      service_name,
-      description,
-      price,
-      currency,
-      active,
-      created_at,
-      updated_at
+      service_key, service_name, description, price,
+      currency, active, created_at, updated_at
     )
     VALUES (
-      @service_key,
-      @service_name,
-      @description,
-      @price,
-      @currency,
-      @active,
-      @created_at,
-      @updated_at
+      @service_key, @service_name, @description, @price,
+      @currency, @active, @created_at, @updated_at
     )
     ON CONFLICT(service_key) DO UPDATE SET
       service_name = excluded.service_name,
@@ -813,85 +647,53 @@ const stmts = {
   `),
 
   getServicePrice: db.prepare(`
-    SELECT *
-    FROM service_prices
-    WHERE service_key = ?
+    SELECT * FROM service_prices WHERE service_key = ?
   `),
 
   getAllServicePrices: db.prepare(`
-    SELECT *
-    FROM service_prices
-    ORDER BY id DESC
+    SELECT * FROM service_prices ORDER BY id DESC
   `),
 
   getActiveServicePrices: db.prepare(`
-    SELECT *
-    FROM service_prices
-    WHERE active = 1
-    ORDER BY id DESC
+    SELECT * FROM service_prices WHERE active = 1 ORDER BY id DESC
   `),
 
   updateServicePrice: db.prepare(`
-    UPDATE service_prices
-    SET
-      price = ?,
-      updated_at = ?
+    UPDATE service_prices SET price = ?, updated_at = ?
     WHERE service_key = ?
   `),
 
   deleteServicePrice: db.prepare(`
-    UPDATE service_prices
-    SET
-      active = 0,
-      updated_at = ?
+    UPDATE service_prices SET active = 0, updated_at = ?
     WHERE service_key = ?
   `),
 
-  // NEGOTIATIONS
-
   createNegotiation: db.prepare(`
     INSERT INTO order_negotiations (
-      order_no,
-      user_id,
-      sender_id,
-      sender_role,
-      message,
-      offered_price,
-      status,
-      created_at
+      order_no, user_id, sender_id, sender_role,
+      message, offered_price, status, created_at
     )
     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
   `),
 
   getNegotiations: db.prepare(`
-    SELECT *
-    FROM order_negotiations
-    WHERE order_no = ?
-    ORDER BY id ASC
+    SELECT * FROM order_negotiations
+    WHERE order_no = ? ORDER BY id ASC
   `),
 
   getUserNegotiations: db.prepare(`
-    SELECT *
-    FROM order_negotiations
-    WHERE user_id = ?
-    ORDER BY id DESC
+    SELECT * FROM order_negotiations
+    WHERE user_id = ? ORDER BY id DESC
   `),
 
   updateNegotiationStatus: db.prepare(`
-    UPDATE order_negotiations
-    SET status = ?
-    WHERE id = ?
+    UPDATE order_negotiations SET status = ? WHERE id = ?
   `),
 
   getLatestNegotiation: db.prepare(`
-    SELECT *
-    FROM order_negotiations
-    WHERE order_no = ?
-    ORDER BY id DESC
-    LIMIT 1
+    SELECT * FROM order_negotiations
+    WHERE order_no = ? ORDER BY id DESC LIMIT 1
   `),
-
-  // STATISTICS
 
   getStats: db.prepare(`
     SELECT
@@ -910,21 +712,15 @@ const stmts = {
 // ===================================
 
 function getDailyAIUsage(userId, startOfDay = null) {
-
   let start = startOfDay;
 
   if (start === null) {
     const date = new Date();
-
     date.setHours(0, 0, 0, 0);
-
     start = Math.floor(date.getTime() / 1000);
   }
 
-  return stmts.getAIUsageSince.get(
-    userId,
-    start
-  );
+  return stmts.getAIUsageSince.get(userId, start);
 }
 
 // ===================================
@@ -945,9 +741,7 @@ const requiredTables = [
 
 for (const table of requiredTables) {
   if (!tableExists(table)) {
-    throw new Error(
-      `Database jadvali topilmadi: ${table}`
-    );
+    throw new Error(`Database jadvali topilmadi: ${table}`);
   }
 }
 
@@ -955,14 +749,9 @@ const userColumns = db.prepare(
   'PRAGMA table_info(users)'
 ).all().map(column => column.name);
 
-for (const column of [
-  'tier_until',
-  'tier_expires_at'
-]) {
+for (const column of ['tier_until', 'tier_expires_at']) {
   if (!userColumns.includes(column)) {
-    throw new Error(
-      `users jadvalida ${column} ustuni yo‘q!`
-    );
+    throw new Error(`users jadvalida ${column} ustuni yo‘q!`);
   }
 }
 
@@ -972,7 +761,7 @@ for (const column of [
 
 function getDatabaseInfo() {
   return {
-    path: dbPath,
+    path: resolvedDbPath,
     users: db.prepare(
       'SELECT COUNT(*) AS count FROM users'
     ).get().count,
@@ -1008,6 +797,7 @@ module.exports = {
 // ===================================
 
 console.log('✅ DATABASE READY');
+console.log('📁 DATABASE PATH:', resolvedDbPath);
 console.log('✅ USERS');
 console.log('✅ ORDERS');
 console.log('✅ FREE / PLUS / PRO');
