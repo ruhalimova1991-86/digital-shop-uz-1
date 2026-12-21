@@ -1662,3 +1662,40 @@ process.on('uncaughtException', (err) => {
 process.on('unhandledRejection', (reason) => {
   console.error('❌ Promise xatosi:', reason);
 });
+
+
+const PORT = process.env.PORT || 3000;
+
+const express = require('express');
+const app = express();
+
+app.get('/', (req, res) => {
+    res.send('Digital Shop UZ is running!');
+});
+
+app.listen(PORT, () => {
+    console.log(`🌐 Server running on port ${PORT}`);
+});
+
+// ===================================
+// RENDER WEB SERVER
+// ===================================
+
+
+
+
+app.get('/', (req, res) => {
+  res.status(200).send('🚀 DIGITAL SHOP UZ ISHLAYAPTI');
+});
+
+app.get('/health', (req, res) => {
+  res.status(200).json({
+    status: 'OK',
+    bot: 'running',
+    time: new Date().toISOString()
+  });
+});
+
+app.listen(PORT, '0.0.0.0', () => {
+  console.log(`🌐 HTTP SERVER: ${PORT}`);
+});
