@@ -10,7 +10,8 @@
     "build": "node --check index.js && node --check ai-router.js && node --check database.js"
   },
   "engines": {
-    "node": ">=18.0.0"
+  "node": "22.x"
+
   },
   "dependencies": {
     "better-sqlite3": "^11.8.1",
