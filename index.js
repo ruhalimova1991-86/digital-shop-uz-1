@@ -1,4 +1,3 @@
-
 'use strict';
 
 require('dotenv').config();
@@ -243,14 +242,7 @@ function orderText(order) {
     `📝 ${escapeHTML(order.details)}`,
     `💰 Budjet: ${formatMoney(order.budget)}`,
     `☎️ Aloqa: ${escapeHTML(order.contact)}`,
-
-    `💵 Kelishilgan narx: ${
-      orderPrice(order)
-        ? formatMoney(orderPrice(order))
-        : 'Hali belgilanmagan'
-    }`,
-
-    `💳 To‘lov: ${escapeHTML(order.payment_status)}`,
+    `💳 To‘lov: ${escapeHTML(PAYMENT_CARD)}`,
     `📌 Holat: ${escapeHTML(order.status || order.order_status || 'new')}`
   ].join('\n');
 }
@@ -1651,10 +1643,10 @@ process.once('SIGTERM', () => shutdown('SIGTERM'));
 
 console.log('🤖 Telegram bot faol');
 console.log('⏰ ' + new Date().toLocaleString());
+
 process.on('uncaughtException', (err) => {
   console.error('❌ Kutilmagan xato:', err);
 });
-
 
 process.on('unhandledRejection', (reason) => {
   console.error('❌ Promise xatosi:', reason);
