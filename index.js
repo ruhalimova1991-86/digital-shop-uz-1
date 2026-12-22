@@ -588,10 +588,7 @@ async function handleAI(msg) {
       );
     }
 
-    await safeSend(
-      msg.chat.id,
-      '🤖 AI javob tayyorlamoqda...'
-    );
+await bot.sendChatAction(msg.chat.id, 'typing');
 
     const result = await askAI(
       msg.text,
