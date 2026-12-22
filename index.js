@@ -1,10 +1,22 @@
+
 'use strict';
 
 require('dotenv').config();
 
 const TelegramBot = require('node-telegram-bot-api');
-const { db, stmts, getDailyAIUsage } = require('./database');
+
+const {
+  db,
+  stmts,
+  getDailyAIUsage,
+  setCard,
+  getCard,
+  approveOrderPayment,
+  rejectOrderPayment
+} = require('./database');
+
 const { askAI, listAIProviders } = require('./ai-router');
+const express = require('express');
 
 // ===================================
 // 1. SOZLAMALAR
@@ -12,11 +24,6 @@ const { askAI, listAIProviders } = require('./ai-router');
 
 const TOKEN = String(process.env.BOT_TOKEN || '').trim();
 const ADMIN_ID = Number(process.env.ADMIN_CHAT_ID || 0);
-
-const PAYMENT_CARD = process.env.PAYMENT_CARD ||
-  'Karta raqami admin tomonidan beriladi';
-
-const PAYMENT_OWNER = process.env.PAYMENT_OWNER || 'Admin';
 
 if (!TOKEN) {
   console.error('❌ BOT_TOKEN topilmadi!');
@@ -149,6 +156,15 @@ function getUser(id) {
   return stmts.getUser.get(id);
 }
 
+function getPaymentCard() {
+  try {
+    return getCard();
+  } catch (error) {
+    console.error('Karta ma’lumotlarini olish xatosi:', error);
+    return null;
+  }
+}
+
 // ===================================
 // 5. SESSION
 // ===================================
@@ -242,7 +258,6 @@ function orderText(order) {
     `📝 ${escapeHTML(order.details)}`,
     `💰 Budjet: ${formatMoney(order.budget)}`,
     `☎️ Aloqa: ${escapeHTML(order.contact)}`,
-    `💳 To‘lov: ${escapeHTML(PAYMENT_CARD)}`,
     `📌 Holat: ${escapeHTML(order.status || order.order_status || 'new')}`
   ].join('\n');
 }
@@ -279,7 +294,6 @@ async function mainMenu(chatId, text = 'Kerakli bo‘limni tanlang:') {
   return safeSend(chatId, text, MAIN_MENU);
 }
 
-// Telegram xabar uzunligini nazorat qilish.
 async function sendLongMessage(chatId, text, options = {}) {
   const maxLength = 3900;
   const content = String(text);
@@ -304,11 +318,11 @@ async function showPlans(chatId) {
     `🆓 FREE — ${PLANS.free.limit} ta AI so‘rovi / kun`,
     '',
     `⭐ PLUS — ${PLANS.plus.limit} ta AI so‘rovi / kun`,
-    `⏳ 30 kun`,
+    '⏳ 30 kun',
     `💰 ${formatMoney(PLANS.plus.price)}`,
     '',
     `🚀 PRO — ${PLANS.pro.limit} ta AI so‘rovi / kun`,
-    `⏳ 30 kun`,
+    '⏳ 30 kun',
     `💰 ${formatMoney(PLANS.pro.price)}`,
     '',
     'Tarifni tanlang:'
@@ -394,7 +408,7 @@ async function createOrderFromSession(msg, session) {
 }
 
 // ===================================
-// 12. TO‘LOV SO‘ROVI
+// 12. TARIF UCHUN TO‘LOV
 // ===================================
 
 async function sendPaymentRequest(userId, tier, amount) {
@@ -407,6 +421,15 @@ async function sendPaymentRequest(userId, tier, amount) {
   if (!getUser(userId)) {
     return notifyAdmin(
       `Foydalanuvchi topilmadi: ${userId}`
+    );
+  }
+
+  const card = getPaymentCard();
+
+  if (!card) {
+    return safeSend(
+      userId,
+      '⚠️ To‘lov kartasi hali sozlanmagan. Iltimos, admin bilan bog‘laning.'
     );
   }
 
@@ -426,8 +449,8 @@ async function sendPaymentRequest(userId, tier, amount) {
     `📦 Tarif: ${plan.name}`,
     `💰 Summa: <b>${formatMoney(amount)}</b>`,
     '',
-    `💳 Karta: <code>${escapeHTML(PAYMENT_CARD)}</code>`,
-    `👤 Karta egasi: ${escapeHTML(PAYMENT_OWNER)}`,
+    `💳 Karta: <code>${escapeHTML(card.cardNumber)}</code>`,
+    `👤 Karta egasi: ${escapeHTML(card.cardHolder)}`,
     '',
     'To‘lovni amalga oshirgach, chek rasmini shu chatga yuboring.'
   ].join('\n');
@@ -448,7 +471,79 @@ async function sendPaymentRequest(userId, tier, amount) {
 }
 
 // ===================================
-// 13. AI BILAN ISHLASH
+// 13. BUYURTMA UCHUN TO‘LOV
+// ===================================
+
+async function sendOrderPaymentRequest(order) {
+  const card = getPaymentCard();
+
+  if (!card) {
+    await safeSend(
+      order.user_id,
+      '⚠️ Hozircha to‘lov kartasi sozlanmagan. Admin bilan bog‘laning.'
+    );
+
+    await notifyAdmin(
+      `⚠️ Buyurtma #${order.id} uchun karta sozlanmagan.`
+    );
+
+    return false;
+  }
+
+  const amount = orderPrice(order);
+
+  if (!amount || amount <= 0) {
+    await safeSend(
+      order.user_id,
+      '❌ Buyurtma narxi noto‘g‘ri.'
+    );
+
+    return false;
+  }
+
+  const result = stmts.createOrderPayment.run(
+    order.user_id,
+    'order',
+    amount,
+    now(),
+    order.id
+  );
+
+  const paymentId = Number(result.lastInsertRowid);
+
+  setSession(order.user_id, 'payment_receipt', {
+    paymentId
+  });
+
+  await safeSend(
+    order.user_id,
+    [
+      '<b>💳 BUYURTMA TO‘LOVI</b>',
+      '',
+      `📦 Buyurtma: #${order.id}`,
+      `🧾 To‘lov ID: <code>${paymentId}</code>`,
+      `💰 Summa: <b>${formatMoney(amount)}</b>`,
+      '',
+      `💳 Karta: <code>${escapeHTML(card.cardNumber)}</code>`,
+      `👤 Karta egasi: ${escapeHTML(card.cardHolder)}`,
+      '',
+      'To‘lovni amalga oshirgach, chek rasmini shu chatga yuboring.'
+    ].join('\n')
+  );
+
+  await notifyAdmin(
+    `📨 <b>BUYURTMA TO‘LOVI KUTILMOQDA</b>\n\n` +
+    `Buyurtma: #${order.id}\n` +
+    `To‘lov ID: ${paymentId}\n` +
+    `Mijoz: ${escapeHTML(order.customer_name)}\n` +
+    `Summa: ${formatMoney(amount)}`
+  );
+
+  return true;
+}
+
+// ===================================
+// 14. AI BILAN ISHLASH
 // ===================================
 
 const aiBusyUsers = new Set();
@@ -516,7 +611,6 @@ async function handleAI(msg) {
           'AI javob qaytarmadi.'
         );
 
-    // Faqat muvaffaqiyatli javobdan so‘ng limit sarflanadi.
     stmts.incrementAIUsage.run(
       userId,
       result?.provider || 'unknown',
@@ -527,11 +621,9 @@ async function handleAI(msg) {
 
     const newUsed = getUsage(userId);
 
-    const safeAnswer = escapeHTML(answer);
-
     await sendLongMessage(
       msg.chat.id,
-      safeAnswer
+      escapeHTML(answer)
     );
 
     await safeSend(
@@ -553,7 +645,7 @@ async function handleAI(msg) {
 }
 
 // ===================================
-// 14. TO‘LOV CHEKINI QABUL QILISH
+// 15. TO‘LOV CHEKINI QABUL QILISH
 // ===================================
 
 async function handleReceipt(msg, session) {
@@ -566,10 +658,7 @@ async function handleReceipt(msg, session) {
     );
   }
 
-  const paymentId = Number(
-    session.payload.paymentId
-  );
-
+  const paymentId = Number(session.payload.paymentId);
   const payment = stmts.getPayment.get(paymentId);
 
   if (
@@ -600,6 +689,12 @@ async function handleReceipt(msg, session) {
   );
 
   try {
+    const isOrderPayment = payment.purpose === 'order';
+
+    const paymentInfo = isOrderPayment
+      ? `📦 Buyurtma: #${payment.order_no}`
+      : `💎 Tarif: ${escapeHTML(String(payment.tier).toUpperCase())}`;
+
     await bot.sendPhoto(
       ADMIN_ID,
       photo.file_id,
@@ -608,7 +703,7 @@ async function handleReceipt(msg, session) {
           `🧾 <b>YANGI TO‘LOV CHEKI</b>\n\n` +
           `To‘lov ID: <code>${paymentId}</code>\n` +
           `Foydalanuvchi: <code>${msg.from.id}</code>\n` +
-          `Tarif: ${escapeHTML(payment.tier.toUpperCase())}\n` +
+          `${paymentInfo}\n` +
           `Summa: ${formatMoney(payment.amount)}\n\n` +
           `Tasdiqlash: <code>/payment_ok ${paymentId}</code>\n` +
           `Rad etish: <code>/payment_no ${paymentId}</code>`,
@@ -630,7 +725,7 @@ async function handleReceipt(msg, session) {
 }
 
 // ===================================
-// 15. NARX KELISHISH
+// 16. NARX KELISHISH
 // ===================================
 
 async function handleNegotiation(msg, session) {
@@ -689,7 +784,7 @@ async function handleNegotiation(msg, session) {
 }
 
 // ===================================
-// 16. MATNLARNI QABUL QILISH
+// 17. MATNLARNI QABUL QILISH
 // ===================================
 
 async function handleTextMessage(msg) {
@@ -705,7 +800,6 @@ async function handleTextMessage(msg) {
   const session = getSession(userId);
 
   if (session) {
-
     if (session.state === 'order_type') {
       session.payload.type = text;
 
@@ -776,8 +870,6 @@ async function handleTextMessage(msg) {
     }
   }
 
-  // BOSH MENYU
-
   if (text === '🛠 Buyurtma berish') {
     return startOrder(userId);
   }
@@ -822,12 +914,11 @@ async function handleTextMessage(msg) {
     );
   }
 
-  // Boshqa matnlar AI ga yuboriladi.
   return handleAI(msg);
 }
 
 // ===================================
-// 17. START
+// 18. START
 // ===================================
 
 bot.onText(/^\/start(?:\s+.*)?$/i, async msg => {
@@ -847,7 +938,7 @@ bot.onText(/^\/start(?:\s+.*)?$/i, async msg => {
 });
 
 // ===================================
-// 18. HELP
+// 19. HELP
 // ===================================
 
 bot.onText(/^\/help$/i, msg => {
@@ -858,15 +949,16 @@ bot.onText(/^\/help$/i, msg => {
     '/status — tarif va limit\n' +
     '/orders — buyurtmalar\n' +
     '/setprice ID SUMMA — narx belgilash\n' +
-    '/payment_ok ID — to‘lovni tasdiqlash\n' +
-    '/payment_no ID — to‘lovni rad etish\n' +
+    '/setcard RAQAM | ISM — karta sozlash (admin)\n' +
+    '/payment_ok ID — to‘lovni tasdiqlash (admin)\n' +
+    '/payment_no ID — to‘lovni rad etish (admin)\n' +
     '/stats — statistika (admin)\n' +
     '/providers — AI providerlar (admin)'
   );
 });
 
 // ===================================
-// 19. STATUS
+// 20. STATUS
 // ===================================
 
 bot.onText(/^\/status$/i, msg => {
@@ -889,7 +981,7 @@ bot.onText(/^\/status$/i, msg => {
 });
 
 // ===================================
-// 20. ORDERS
+// 21. ORDERS
 // ===================================
 
 bot.onText(/^\/orders$/i, msg => {
@@ -910,15 +1002,116 @@ bot.onText(/^\/orders$/i, msg => {
   );
 });
 
+
 // ===================================
-// 21. ADMIN NARX BELGILASH
+// 22. ADMIN KARTA SOZLASH
+// ===================================
+
+// Telegram ID ni tekshirish
+bot.onText(/^\/myid(?:@\w+)?$/i, async msg => {
+  const userId = msg.from.id;
+
+  return safeSend(
+    msg.chat.id,
+    `🆔 Sizning Telegram ID: <code>${userId}</code>\n` +
+    `⚙️ Botdagi ADMIN_CHAT_ID: <code>${ADMIN_ID}</code>\n\n` +
+    `${isAdmin(userId)
+      ? '✅ Siz admin sifatida tanildingiz.'
+      : '❌ Siz admin sifatida tanilmadingiz. ADMIN_CHAT_ID ni tekshiring.'}`
+  );
+});
+
+// Karta sozlash
+bot.onText(
+  /^\/setcard(?:@\w+)?\s+([\s\S]+)$/i,
+  async (msg, match) => {
+    try {
+      // Admin tekshiruvi
+      if (!isAdmin(msg.from.id)) {
+        return safeSend(
+          msg.chat.id,
+          '❌ Sizda bu buyruqni ishlatish huquqi yo‘q.\n\n' +
+          `Sizning ID: <code>${msg.from.id}</code>\n` +
+          `Admin ID: <code>${ADMIN_ID}</code>`
+        );
+      }
+
+      const parts = match[1].split('|');
+
+      if (parts.length < 2) {
+        return safeSend(
+          msg.chat.id,
+          '❌ Format noto‘g‘ri!\n\n' +
+          'To‘g‘ri format:\n' +
+          '<code>/setcard KARTA_RAQAMI | KARTA_EGASI</code>'
+        );
+      }
+
+      const cardNumber = parts[0]
+        .trim()
+        .replace(/[\s-]/g, '');
+
+      const cardHolder = parts
+        .slice(1)
+        .join('|')
+        .trim();
+
+      if (!/^\d{8,30}$/.test(cardNumber)) {
+        return safeSend(
+          msg.chat.id,
+          '❌ Karta raqami noto‘g‘ri. Faqat raqam kiriting.'
+        );
+      }
+
+      if (!cardHolder || cardHolder.length > 100) {
+        return safeSend(
+          msg.chat.id,
+          '❌ Karta egasining ismini tekshiring.'
+        );
+      }
+
+      // Bazaga saqlash
+      setCard(cardNumber, cardHolder);
+
+      // Saqlangan ma'lumotni qayta tekshirish
+      const savedCard = getPaymentCard();
+
+      if (
+        !savedCard ||
+        savedCard.cardNumber !== cardNumber ||
+        savedCard.cardHolder !== cardHolder
+      ) {
+        throw new Error('Karta ma’lumotlari qayta tekshiruvdan o‘tmadi.');
+      }
+
+      return safeSend(
+        msg.chat.id,
+        '✅ <b>KARTA MUVAFFAQIYATLI SAQLANDI!</b>\n\n' +
+        `💳 Karta: <code>${escapeHTML(savedCard.cardNumber)}</code>\n` +
+        `👤 Karta egasi: ${escapeHTML(savedCard.cardHolder)}\n\n` +
+        'Endi mijozlarga to‘lov kartasi avtomatik yuboriladi.'
+      );
+
+    } catch (error) {
+      console.error('/setcard xatosi:', error);
+
+      return safeSend(
+        msg.chat.id,
+        '❌ Kartani saqlashda xatolik yuz berdi.\n' +
+        `Sabab: ${escapeHTML(error.message)}`
+      );
+    }
+  }
+);
+
+// ===================================
+// 23. ADMIN NARX BELGILASH
 // ===================================
 
 async function adminSetPrice(msg, orderId, amountText) {
   if (!isAdmin(msg.from.id)) return;
 
   const amount = parseMoney(amountText);
-
   const order = stmts.getOrder.get(orderId);
 
   if (!order) {
@@ -998,7 +1191,7 @@ bot.onText(
 );
 
 // ===================================
-// 22. ADMIN TO‘LOV SO‘ROVI
+// 24. ADMIN TARIF TO‘LOV SO‘ROVI
 // ===================================
 
 bot.onText(
@@ -1038,7 +1231,7 @@ bot.onText(
 );
 
 // ===================================
-// 23. TO‘LOVNI TASDIQLASH
+// 25. TO‘LOVNI TASDIQLASH
 // ===================================
 
 bot.onText(
@@ -1079,6 +1272,64 @@ bot.onText(
       );
     }
 
+    // BUYURTMA TO‘LOVI
+    if (payment.purpose === 'order') {
+      if (overrideAmount !== null) {
+        return safeSend(
+          msg.chat.id,
+          '❌ Buyurtma to‘lovida summani o‘zgartirish mumkin emas. Avval buyurtma narxini tekshiring.'
+        );
+      }
+
+      try {
+        const result = approveOrderPayment(paymentId);
+
+        if (
+          result === false ||
+          result?.success === false ||
+          result?.approved === false
+        ) {
+          return safeSend(
+            msg.chat.id,
+            '❌ Buyurtma to‘lovini tasdiqlab bo‘lmadi. To‘lov holatini tekshiring.'
+          );
+        }
+
+        await safeSend(
+          payment.user_id,
+          `🎉 <b>BUYURTMA TO‘LOVI TASDIQLANDI!</b>\n\n` +
+          `Buyurtma: #${payment.order_no}\n` +
+          `Summa: ${formatMoney(payment.amount)}\n\n` +
+          'To‘lovingiz qabul qilindi. Buyurtmangiz ustida ish boshlanadi.',
+          MAIN_MENU
+        );
+
+        return safeSend(
+          msg.chat.id,
+          `✅ Buyurtma to‘lovi #${paymentId} tasdiqlandi.`
+        );
+
+      } catch (error) {
+        console.error('Buyurtma to‘lovini tasdiqlash xatosi:', error);
+
+        return safeSend(
+          msg.chat.id,
+          '❌ Buyurtma to‘lovini tasdiqlashda xatolik yuz berdi.'
+        );
+      }
+    }
+
+    // PLUS / PRO TARIF TO‘LOVI
+    if (
+      payment.purpose &&
+      payment.purpose !== 'subscription'
+    ) {
+      return safeSend(
+        msg.chat.id,
+        '❌ Noma’lum to‘lov turi.'
+      );
+    }
+
     const tier = PLANS[payment.tier] &&
       payment.tier !== 'free'
         ? payment.tier
@@ -1091,7 +1342,7 @@ bot.onText(
       PLANS[tier].days * 86400;
 
     const approve = db.transaction(() => {
-      if (overrideAmount) {
+      if (overrideAmount !== null) {
         stmts.setPaymentAmount.run(
           overrideAmount,
           paymentId
@@ -1141,7 +1392,7 @@ bot.onText(
 );
 
 // ===================================
-// 24. TO‘LOVNI RAD ETISH
+// 26. TO‘LOVNI RAD ETISH
 // ===================================
 
 bot.onText(
@@ -1150,7 +1401,6 @@ bot.onText(
     if (!isAdmin(msg.from.id)) return;
 
     const paymentId = Number(match[1]);
-
     const payment = stmts.getPayment.get(paymentId);
 
     if (!payment) {
@@ -1164,6 +1414,45 @@ bot.onText(
       );
     }
 
+    // BUYURTMA TO‘LOVINI RAD ETISH
+    if (payment.purpose === 'order') {
+      try {
+        const result = rejectOrderPayment(paymentId);
+
+        if (
+          result === false ||
+          result?.success === false ||
+          result?.rejected === false
+        ) {
+          return safeSend(
+            msg.chat.id,
+            'To‘lov holatini o‘zgartirib bo‘lmadi.'
+          );
+        }
+
+        await safeSend(
+          payment.user_id,
+          `❌ <b>BUYURTMA TO‘LOVI RAD ETILDI</b>\n\n` +
+          `Buyurtma: #${payment.order_no}\n\n` +
+          'Chek tekshiruvida muammo aniqlandi. Iltimos, admin bilan bog‘laning.'
+        );
+
+        return safeSend(
+          msg.chat.id,
+          `Buyurtma to‘lovi #${paymentId} rad etildi.`
+        );
+
+      } catch (error) {
+        console.error('Buyurtma to‘lovini rad etish xatosi:', error);
+
+        return safeSend(
+          msg.chat.id,
+          'Buyurtma to‘lovini rad etishda xatolik yuz berdi.'
+        );
+      }
+    }
+
+    // PLUS / PRO TO‘LOVINI RAD ETISH
     const result = stmts.rejectPayment.run(
       now(),
       paymentId
@@ -1189,7 +1478,7 @@ bot.onText(
 );
 
 // ===================================
-// 25. TARIF BERISH
+// 27. TARIF BERISH
 // ===================================
 
 bot.onText(
@@ -1249,7 +1538,7 @@ bot.onText(
 );
 
 // ===================================
-// 26. BUYURTMANI RAD ETISH
+// 28. BUYURTMANI RAD ETISH
 // ===================================
 
 bot.onText(
@@ -1290,7 +1579,7 @@ bot.onText(
 );
 
 // ===================================
-// 27. BUYURTMANI YETKAZISH
+// 29. BUYURTMANI YETKAZISH
 // ===================================
 
 bot.onText(
@@ -1332,7 +1621,7 @@ bot.onText(
 );
 
 // ===================================
-// 28. STATISTIKA
+// 30. STATISTIKA
 // ===================================
 
 bot.onText(/^\/stats$/i, msg => {
@@ -1353,7 +1642,7 @@ bot.onText(/^\/stats$/i, msg => {
 });
 
 // ===================================
-// 29. AI PROVIDERLAR
+// 31. AI PROVIDERLAR
 // ===================================
 
 bot.onText(/^\/providers$/i, async msg => {
@@ -1381,7 +1670,7 @@ bot.onText(/^\/providers$/i, async msg => {
 });
 
 // ===================================
-// 30. CALLBACK QUERY
+// 32. CALLBACK QUERY
 // ===================================
 
 bot.on('callback_query', async query => {
@@ -1389,8 +1678,6 @@ bot.on('callback_query', async query => {
   const data = query.data || '';
 
   try {
-
-    // TARIFLAR
     if (data === 'show_plans') {
       await bot.answerCallbackQuery(query.id);
       return showPlans(userId);
@@ -1419,7 +1706,6 @@ bot.on('callback_query', async query => {
 
     if (acceptMatch) {
       const orderId = Number(acceptMatch[1]);
-
       const order = stmts.getOrder.get(orderId);
 
       if (
@@ -1436,6 +1722,16 @@ bot.on('callback_query', async query => {
         return bot.answerCallbackQuery(
           query.id,
           { text: 'Narx hali belgilanmagan.' }
+        );
+      }
+
+      if (
+        order.payment_status === 'paid' ||
+        order.payment_status === 'awaiting_payment'
+      ) {
+        return bot.answerCallbackQuery(
+          query.id,
+          { text: 'Bu buyurtma uchun to‘lov jarayoni boshlangan.' }
         );
       }
 
@@ -1462,9 +1758,13 @@ bot.on('callback_query', async query => {
         `✅ Buyurtma #${orderId} narxini qabul qildingiz.`
       );
 
+      const updatedOrder = stmts.getOrder.get(orderId);
+
+      await sendOrderPaymentRequest(updatedOrder);
+
       return notifyAdmin(
         `✅ Mijoz buyurtma #${orderId} narxini qabul qildi.\n` +
-        `Narx: ${formatMoney(orderPrice(order))}`
+        `Narx: ${formatMoney(orderPrice(updatedOrder))}`
       );
     }
 
@@ -1475,7 +1775,6 @@ bot.on('callback_query', async query => {
 
     if (negotiateMatch) {
       const orderId = Number(negotiateMatch[1]);
-
       const order = stmts.getOrder.get(orderId);
 
       if (
@@ -1515,7 +1814,7 @@ bot.on('callback_query', async query => {
 });
 
 // ===================================
-// 31. ASOSIY MESSAGE HANDLER
+// 33. ASOSIY MESSAGE HANDLER
 // ===================================
 
 bot.on('message', async msg => {
@@ -1550,7 +1849,7 @@ bot.on('message', async msg => {
 });
 
 // ===================================
-// 32. XATOLIKLAR
+// 34. XATOLIKLAR
 // ===================================
 
 bot.on('polling_error', error => {
@@ -1582,7 +1881,7 @@ bot.on('error', error => {
 });
 
 // ===================================
-// 33. ISHGA TUSHISH
+// 35. ISHGA TUSHISH
 // ===================================
 
 console.log('================================');
@@ -1593,12 +1892,14 @@ console.log('✅ FREE / PLUS / PRO');
 console.log('✅ AI SYSTEM');
 console.log('✅ ORDER SYSTEM');
 console.log('✅ PAYMENT SYSTEM');
+console.log('✅ ORDER PAYMENT');
+console.log('✅ CARD SETTINGS');
 console.log('✅ PRICE NEGOTIATION');
 console.log('✅ ADMIN PANEL');
 console.log('================================');
 
 // ===================================
-// 34. TO‘XTATISH
+// 36. TO‘XTATISH
 // ===================================
 
 let shuttingDown = false;
@@ -1636,25 +1937,23 @@ async function shutdown(signal) {
 process.once('SIGINT', () => shutdown('SIGINT'));
 process.once('SIGTERM', () => shutdown('SIGTERM'));
 
-
 // ===================================
-// SERVER ISHLASHINI TEKSHIRISH
+// 37. SERVER ISHLASHINI TEKSHIRISH
 // ===================================
 
 console.log('🤖 Telegram bot faol');
 console.log('⏰ ' + new Date().toLocaleString());
 
-process.on('uncaughtException', (err) => {
+process.on('uncaughtException', err => {
   console.error('❌ Kutilmagan xato:', err);
 });
 
-process.on('unhandledRejection', (reason) => {
+process.on('unhandledRejection', reason => {
   console.error('❌ Promise xatosi:', reason);
 });
 
 const PORT = process.env.PORT || 3000;
 
-const express = require('express');
 const app = express();
 
 app.get('/', (req, res) => {
