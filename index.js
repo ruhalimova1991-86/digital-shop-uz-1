@@ -1649,12 +1649,8 @@ process.once('SIGTERM', () => shutdown('SIGTERM'));
 // SERVER ISHLASHINI TEKSHIRISH
 // ===================================
 
-console.log('================================');
-console.log('🚀 DIGITAL SHOP UZ ISHGA TUSHDI');
 console.log('🤖 Telegram bot faol');
 console.log('⏰ ' + new Date().toLocaleString());
-console.log('================================');
-
 process.on('uncaughtException', (err) => {
   console.error('❌ Kutilmagan xato:', err);
 });
