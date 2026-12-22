@@ -1655,30 +1655,15 @@ process.on('uncaughtException', (err) => {
   console.error('❌ Kutilmagan xato:', err);
 });
 
+
 process.on('unhandledRejection', (reason) => {
   console.error('❌ Promise xatosi:', reason);
 });
-
 
 const PORT = process.env.PORT || 3000;
 
 const express = require('express');
 const app = express();
-
-app.get('/', (req, res) => {
-    res.send('Digital Shop UZ is running!');
-});
-
-app.listen(PORT, () => {
-    console.log(`🌐 Server running on port ${PORT}`);
-});
-
-// ===================================
-// RENDER WEB SERVER
-// ===================================
-
-
-
 
 app.get('/', (req, res) => {
   res.status(200).send('🚀 DIGITAL SHOP UZ ISHLAYAPTI');
