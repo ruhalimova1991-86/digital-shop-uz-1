@@ -187,6 +187,13 @@ CREATE TABLE IF NOT EXISTS order_negotiations (
   status TEXT DEFAULT 'pending',
   created_at INTEGER DEFAULT 0
 );
+
+-- Karta ma'lumotlari uchun yangi jadval
+CREATE TABLE IF NOT EXISTS bot_settings (
+  setting_key TEXT PRIMARY KEY,
+  setting_value TEXT NOT NULL,
+  updated_at INTEGER DEFAULT 0
+);
 `);
 
 // ===================================
@@ -345,6 +352,12 @@ ON orders(created_at);
 
 CREATE INDEX IF NOT EXISTS idx_payments_order
 ON payments(order_no);
+
+CREATE INDEX IF NOT EXISTS idx_payments_purpose_status
+ON payments(purpose, status);
+
+CREATE INDEX IF NOT EXISTS idx_bot_settings_updated
+ON bot_settings(updated_at);
 `);
 
 // ===================================
@@ -560,11 +573,13 @@ const stmts = {
     VALUES (?, ?, ?, ?, ?)
   `),
 
+  // PLUS / PRO obuna to'lovi
   createPayment: db.prepare(`
     INSERT INTO payments (user_id, tier, amount, purpose, status, created_at)
     VALUES (?, ?, ?, 'subscription', 'pending', ?)
   `),
 
+  // Buyurtma uchun alohida to'lov
   createOrderPayment: db.prepare(`
     INSERT INTO payments (user_id, tier, amount, purpose, status, created_at, order_no)
     VALUES (?, ?, ?, 'order', 'pending', ?, ?)
@@ -579,11 +594,32 @@ const stmts = {
   `),
 
   getPendingPayments: db.prepare(`
-    SELECT * FROM payments WHERE status = 'pending' ORDER BY id DESC
+    SELECT * FROM payments
+    WHERE status = 'pending'
+    ORDER BY id DESC
+  `),
+
+  // Faqat buyurtma to'lovlari
+  getPendingOrderPayments: db.prepare(`
+    SELECT * FROM payments
+    WHERE purpose = 'order'
+      AND status = 'pending'
+    ORDER BY id DESC
+  `),
+
+  // Faqat PLUS / PRO obuna to'lovlari
+  getPendingSubscriptionPayments: db.prepare(`
+    SELECT * FROM payments
+    WHERE purpose = 'subscription'
+      AND status = 'pending'
+    ORDER BY id DESC
   `),
 
   setPaymentReceipt: db.prepare(`
-    UPDATE payments SET receipt_file_id = ?, file_id = ? WHERE id = ?
+    UPDATE payments
+    SET receipt_file_id = ?,
+        file_id = ?
+    WHERE id = ?
   `),
 
   setPaymentAmount: db.prepare(`
@@ -592,14 +628,19 @@ const stmts = {
 
   approvePayment: db.prepare(`
     UPDATE payments
-    SET status = 'approved', approved_at = ?, reviewed_at = ?
-    WHERE id = ? AND status = 'pending'
+    SET status = 'approved',
+        approved_at = ?,
+        reviewed_at = ?
+    WHERE id = ?
+      AND status = 'pending'
   `),
 
   rejectPayment: db.prepare(`
     UPDATE payments
-    SET status = 'rejected', reviewed_at = ?
-    WHERE id = ? AND status = 'pending'
+    SET status = 'rejected',
+        reviewed_at = ?
+    WHERE id = ?
+      AND status = 'pending'
   `),
 
   createReferral: db.prepare(`
@@ -703,12 +744,193 @@ const stmts = {
       (SELECT COUNT(*) FROM orders WHERE status = 'new') AS new_orders,
       (SELECT COUNT(*) FROM payments WHERE status = 'pending') AS pending_payments,
       (SELECT COUNT(*) FROM order_negotiations) AS negotiations
-  `)
+  `),
 
+  // Karta sozlamalarini olish
+  getBotSetting: db.prepare(`
+    SELECT setting_value
+    FROM bot_settings
+    WHERE setting_key = ?
+  `),
+
+  // Karta sozlamalarini yozish
+  setBotSetting: db.prepare(`
+    INSERT INTO bot_settings (
+      setting_key, setting_value, updated_at
+    )
+    VALUES (?, ?, ?)
+    ON CONFLICT(setting_key)
+    DO UPDATE SET
+      setting_value = excluded.setting_value,
+      updated_at = excluded.updated_at
+  `)
 };
 
 // ===================================
-// 8. AI FOYDALANISH
+// 8. KARTA MA'LUMOTLARI
+// ===================================
+
+const saveCardTransaction = db.transaction(
+  (cardNumber, cardHolder) => {
+    stmts.setBotSetting.run(
+      'card_number',
+      cardNumber,
+      now()
+    );
+
+    stmts.setBotSetting.run(
+      'card_holder',
+      cardHolder,
+      now()
+    );
+  }
+);
+
+function setCard(cardNumber, cardHolder) {
+  if (
+    typeof cardNumber !== 'string' ||
+    typeof cardHolder !== 'string'
+  ) {
+    throw new Error('Karta ma’lumotlari matn ko‘rinishida bo‘lishi kerak.');
+  }
+
+  const cleanNumber = cardNumber.trim();
+  const cleanHolder = cardHolder.trim();
+
+  if (!cleanNumber || !cleanHolder) {
+    throw new Error('Karta raqami va karta egasini kiriting.');
+  }
+
+  if (cleanNumber.length > 40) {
+    throw new Error('Karta raqami juda uzun.');
+  }
+
+  if (cleanHolder.length > 100) {
+    throw new Error('Karta egasining ismi juda uzun.');
+  }
+
+  saveCardTransaction(cleanNumber, cleanHolder);
+
+  return true;
+}
+
+function getCard() {
+  const number = stmts.getBotSetting.get('card_number');
+  const holder = stmts.getBotSetting.get('card_holder');
+
+  if (!number || !holder) {
+    return null;
+  }
+
+  return {
+    cardNumber: number.setting_value,
+    cardHolder: holder.setting_value
+  };
+}
+
+// ===================================
+// 9. BUYURTMA TO'LOVINI TASDIQLASH
+// ===================================
+
+// To'lov va buyurtma holatini bitta transactionda yangilaydi.
+// Faqat purpose='order' bo'lgan to'lovlar uchun ishlatiladi.
+
+const approveOrderPaymentTransaction = db.transaction(
+  (paymentId) => {
+    const payment = stmts.getPayment.get(paymentId);
+
+    if (!payment) {
+      throw new Error('To‘lov topilmadi.');
+    }
+
+    if (payment.purpose !== 'order') {
+      throw new Error('Bu buyurtma to‘lovi emas.');
+    }
+
+    if (payment.status !== 'pending') {
+      throw new Error('Bu to‘lov avval ko‘rib chiqilgan.');
+    }
+
+    const order = stmts.getOrder.get(payment.order_no);
+
+    if (!order) {
+      throw new Error('To‘lovga tegishli buyurtma topilmadi.');
+    }
+
+    const timestamp = now();
+
+    const result = stmts.approvePayment.run(
+      timestamp,
+      timestamp,
+      paymentId
+    );
+
+    if (result.changes !== 1) {
+      throw new Error('To‘lov holatini yangilab bo‘lmadi.');
+    }
+
+    stmts.setOrderPaymentStatus.run(
+      'paid',
+      timestamp,
+      payment.order_no
+    );
+
+    return {
+      payment,
+      order,
+      approved: true
+    };
+  }
+);
+
+function approveOrderPayment(paymentId) {
+  return approveOrderPaymentTransaction(paymentId);
+}
+
+// ===================================
+// 10. BUYURTMA TO'LOVINI RAD ETISH
+// ===================================
+
+const rejectOrderPaymentTransaction = db.transaction(
+  (paymentId) => {
+    const payment = stmts.getPayment.get(paymentId);
+
+    if (!payment) {
+      throw new Error('To‘lov topilmadi.');
+    }
+
+    if (payment.purpose !== 'order') {
+      throw new Error('Bu buyurtma to‘lovi emas.');
+    }
+
+    if (payment.status !== 'pending') {
+      throw new Error('Bu to‘lov avval ko‘rib chiqilgan.');
+    }
+
+    const timestamp = now();
+
+    const result = stmts.rejectPayment.run(
+      timestamp,
+      paymentId
+    );
+
+    if (result.changes !== 1) {
+      throw new Error('To‘lovni rad etib bo‘lmadi.');
+    }
+
+    return {
+      payment,
+      rejected: true
+    };
+  }
+);
+
+function rejectOrderPayment(paymentId) {
+  return rejectOrderPaymentTransaction(paymentId);
+}
+
+// ===================================
+// 11. AI FOYDALANISH
 // ===================================
 
 function getDailyAIUsage(userId, startOfDay = null) {
@@ -724,7 +946,7 @@ function getDailyAIUsage(userId, startOfDay = null) {
 }
 
 // ===================================
-// 9. DATABASE TEKSHIRISH
+// 12. DATABASE TEKSHIRISH
 // ===================================
 
 const requiredTables = [
@@ -736,7 +958,8 @@ const requiredTables = [
   'referrals',
   'order_price_history',
   'service_prices',
-  'order_negotiations'
+  'order_negotiations',
+  'bot_settings'
 ];
 
 for (const table of requiredTables) {
@@ -756,12 +979,13 @@ for (const column of ['tier_until', 'tier_expires_at']) {
 }
 
 // ===================================
-// 10. DATABASE STATISTICS
+// 13. DATABASE STATISTICS
 // ===================================
 
 function getDatabaseInfo() {
   return {
     path: resolvedDbPath,
+
     users: db.prepare(
       'SELECT COUNT(*) AS count FROM users'
     ).get().count,
@@ -781,7 +1005,7 @@ function getDatabaseInfo() {
 }
 
 // ===================================
-// 11. EXPORT
+// 14. EXPORT
 // ===================================
 
 module.exports = {
@@ -789,21 +1013,33 @@ module.exports = {
   stmts,
   getDailyAIUsage,
   getDatabaseInfo,
-  now
+  now,
+
+  // Karta
+  setCard,
+  getCard,
+
+  // Buyurtma to'lovlari
+  approveOrderPayment,
+  rejectOrderPayment
 };
 
 // ===================================
-// 12. STARTUP
+// 15. STARTUP
 // ===================================
 
+console.log('================================');
 console.log('✅ DATABASE READY');
 console.log('📁 DATABASE PATH:', resolvedDbPath);
 console.log('✅ USERS');
 console.log('✅ ORDERS');
 console.log('✅ FREE / PLUS / PRO');
 console.log('✅ AI USAGE');
-console.log('✅ PAYMENT SYSTEM');
+console.log('✅ SUBSCRIPTION PAYMENTS');
+console.log('✅ ORDER PAYMENTS');
+console.log('✅ CARD SETTINGS');
 console.log('✅ REFERRALS');
 console.log('✅ SERVICE PRICES');
 console.log('✅ ORDER NEGOTIATIONS');
 console.log('✅ DATABASE MIGRATIONS');
+console.log('================================');
