@@ -17,6 +17,10 @@ const {
 const { askAI, listAIProviders } = require('./ai-router');
 const express = require('express');
 
+
+const fs = require('fs/promises');
+const os = require('os');
+const path = require('path');
 // ===================================
 // 1. SOZLAMALAR
 // ===================================
@@ -587,7 +591,7 @@ async function handleAI(msg) {
       );
     }
 
-await bot.sendChatAction(msg.chat.id, 'typing');
+    await bot.sendChatAction(msg.chat.id, 'typing');
 
     const result = await askAI(
       msg.text,
@@ -601,11 +605,11 @@ await bot.sendChatAction(msg.chat.id, 'typing');
     const answer = typeof result === 'string'
       ? result
       : (
-          result?.answer ||
-          result?.text ||
-          result?.content ||
-          'AI javob qaytarmadi.'
-        );
+        result?.answer ||
+        result?.text ||
+        result?.content ||
+        'AI javob qaytarmadi.'
+      );
 
     stmts.incrementAIUsage.run(
       userId,
@@ -1328,8 +1332,8 @@ bot.onText(
 
     const tier = PLANS[payment.tier] &&
       payment.tier !== 'free'
-        ? payment.tier
-        : 'plus';
+      ? payment.tier
+      : 'plus';
 
     const amount = overrideAmount ||
       Number(payment.amount);
@@ -1637,6 +1641,66 @@ bot.onText(/^\/stats$/i, msg => {
   );
 });
 
+
+// ===================================
+// 30.1 RENDER SQLITE BACKUP EKSPORTI
+// ===================================
+
+bot.onText(/^\/exportdb$/i, async msg => {
+  if (!isAdmin(msg.from.id)) return;
+
+  if (msg.chat.type !== 'private') {
+    return safeSend(
+      msg.chat.id,
+      '❌ Eksport faqat adminning shaxsiy chatida ishlaydi.'
+    );
+  }
+
+  const backupPath = path.join(
+    os.tmpdir(),
+    `digital-shop-backup-${Date.now()}.sqlite`
+  );
+
+  try {
+    await safeSend(
+      msg.chat.id,
+      '⏳ SQLite backup tayyorlanmoqda...'
+    );
+
+    await db.backup(backupPath);
+
+    const info = await fs.stat(backupPath);
+
+    if (info.size > 49 * 1024 * 1024) {
+      throw new Error('Backup Telegram yuborish limitidan katta.');
+    }
+
+    await bot.sendDocument(
+      msg.chat.id,
+      backupPath,
+      {
+        caption:
+          '✅ Render SQLite BACKUP\n' +
+          `Hajmi: ${(info.size / 1024 / 1024).toFixed(2)} MB\n` +
+          'Bu asl bazaga tegmaydigan zaxira nusxasi.'
+      }
+    );
+
+    console.log('✅ SQLITE BACKUP ADMIN GA YUBORILDI');
+
+  } catch (error) {
+    console.error('❌ BACKUP EXPORT XATOSI:', error.message);
+
+    await safeSend(
+      msg.chat.id,
+      '❌ Backup eksportida xatolik. Render loglarini tekshiring.'
+    );
+
+  } finally {
+    await fs.unlink(backupPath).catch(() => { });
+  }
+});
+
 // ===================================
 // 31. AI PROVIDERLAR
 // ===================================
@@ -1805,7 +1869,7 @@ bot.on('callback_query', async query => {
     await bot.answerCallbackQuery(
       query.id,
       { text: 'Xatolik yuz berdi.' }
-    ).catch(() => {});
+    ).catch(() => { });
   }
 });
 
